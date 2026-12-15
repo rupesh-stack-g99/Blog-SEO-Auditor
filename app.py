@@ -107,8 +107,20 @@ def schema_authors(nodes):
     return authors
 
 
+CONTENT_SELECTORS = [
+    '[itemprop=articleBody]', '.entry-content', '.post-content', '.single-post-content',
+    '.blog-content', '.post-body', '.article-content', '.elementor-widget-theme-post-content',
+    'article', 'main',
+]
+
+
 def main_scope(soup):
-    return soup.find("article") or soup.find("main") or soup.body or soup
+    """The post's own content area (not the whole page)."""
+    for sel in CONTENT_SELECTORS:
+        el = soup.select_one(sel)
+        if el and len(el.get_text(strip=True)) > 300:
+            return el
+    return soup.body or soup
 
 
 # ---------------------------------------------------------------- checks
@@ -133,9 +145,11 @@ def check_schema(nodes):
     return PASS, f"Person '{name}' with url and sameAs", url
 
 
-def check_byline(soup):
-    scope = main_scope(soup)
-    for el in scope.select('[rel~=author], [itemprop=author], [class*=author], [class*=byline]'):
+def check_byline(soup, schema_name=None):
+    page = BeautifulSoup(str(soup), "lxml")
+    for junk in page.select("nav, footer, aside"):
+        junk.decompose()
+    for el in page.select('[rel~=author], [itemprop=author], [class*=author], [class*=byline]'):
         text = el.get_text(" ", strip=True)
         if 2 <= len(text) <= 80:
             a = el if el.name == "a" else el.find("a", href=True)
@@ -143,7 +157,10 @@ def check_byline(soup):
             if href:
                 return PASS, f"Visible byline '{text}' linked to author page", href
             return PARTIAL, f"Visible byline '{text}' but not linked to an author page", None
-    m = re.search(r"\bBy\s+[A-Z][\w.'-]+(?:\s+[A-Z][\w.'-]+)?", scope.get_text(" ", strip=True)[:2000])
+    body_text = (page.body or page).get_text(" ", strip=True)[:3000]
+    if schema_name and schema_name in body_text:
+        return PARTIAL, f"Author name '{schema_name}' appears in text, no byline markup or link", None
+    m = re.search(r"\bBy\s+[A-Z][\w.'-]+(?:\s+[A-Z][\w.'-]+)?", body_text)
     if m:
         return PARTIAL, f"Text byline '{m.group(0)}' found, no markup or link", None
     if soup.find("meta", attrs={"name": "author"}):
@@ -156,7 +173,8 @@ TOC_RE = re.compile(r"(^|[-_ ])toc($|[-_ ])|table-of-contents|ez-toc|contents", 
 
 def check_toc(soup):
     scope = main_scope(soup)
-    ids = {t.get("id") for t in scope.find_all(True) if t.get("id")}
+    ids = {t.get("id") for t in soup.find_all(True) if t.get("id")}
+    ids |= {t.get("name") for t in soup.find_all("a") if t.get("name")}
     for el in soup.find_all(True):
         marks = " ".join(as_list(el.get("class", []))) + " " + (el.get("id") or "")
         if TOC_RE.search(marks) or "contents" in (el.get("aria-label") or "").lower():
@@ -205,12 +223,12 @@ def check_author_page(author_url, page_url):
     return PASS, "Author page 200, indexable, self-canonical"
 
 
-def check_service_links(soup, page_url):
-    """Pass if the post body contains at least one internal link."""
+def internal_links(soup, page_url):
+    """Internal links inside this post's content area, as {path: anchor text}."""
     host = urlparse(page_url).netloc.replace("www.", "")
     here = urlparse(page_url).path.rstrip("/")
     scope = main_scope(soup)
-    for junk in scope.select("nav, header, footer, aside"):
+    for junk in scope.select("nav, header, footer, aside, form"):
         junk.decompose()
     links = {}
     for a in scope.find_all("a", href=True):
@@ -220,13 +238,33 @@ def check_service_links(soup, page_url):
         u = urlparse(urljoin(page_url, href))
         if u.netloc.replace("www.", "") == host and u.path.rstrip("/") != here:
             links[u.path] = a.get_text(" ", strip=True)
-    if links:
-        return PASS, f"{len(links)} internal link(s): " + ", ".join(list(links)[:3])
-    return FAIL, "No internal links found in post body"
+    return links
+
+
+def finalize_links(rows):
+    """Drop links that repeat across most posts (sitewide widgets/CTAs), then score each post."""
+    n = len(rows)
+    counts = {}
+    for r in rows:
+        for p in r["_links"]:
+            counts[p] = counts.get(p, 0) + 1
+    boiler = {p for p, c in counts.items() if n >= 4 and c / n >= 0.5}
+    for r in rows:
+        if "unreachable" in r.get("Blog-to-service links note", ""):
+            continue
+        own = [p for p in r["_links"] if p not in boiler]
+        if own:
+            r["Blog-to-service links"] = PASS
+            r["Blog-to-service links note"] = f"{len(own)} internal link(s): " + ", ".join(own[:5])
+        else:
+            r["Blog-to-service links"] = FAIL
+            skipped = f" (ignored {len(r['_links'])} sitewide link(s))" if r["_links"] else ""
+            r["Blog-to-service links note"] = "No post-specific internal links in body" + skipped
+    return rows
 
 
 def audit(url):
-    row = {"URL": url}
+    row = {"URL": url, "_links": {}}
     r = fetch(url)
     if r is None or r.status_code != 200:
         for c in CHECKS:
@@ -236,11 +274,13 @@ def audit(url):
     soup = BeautifulSoup(r.text, "lxml")
     nodes = jsonld_nodes(soup)
     s, sn, schema_url = check_schema(nodes)
-    b, bn, byline_url = check_byline(soup)
+    sname = (schema_authors(nodes) or [None])[0]
+    sname = sname.get("name") if isinstance(sname, dict) else sname
+    b, bn, byline_url = check_byline(soup, sname)
     t, tn = check_toc(soup)
     ap, apn = check_author_page(schema_url or byline_url, r.url)
-    sv, svn = check_service_links(BeautifulSoup(r.text, "lxml"), r.url)
-    for name, (st_, note) in zip(CHECKS, [(s, sn), (b, bn), (t, tn), (ap, apn), (sv, svn)]):
+    row["_links"] = internal_links(BeautifulSoup(r.text, "lxml"), r.url)
+    for name, (st_, note) in zip(CHECKS[:4], [(s, sn), (b, bn), (t, tn), (ap, apn)]):
         row[name], row[name + " note"] = st_, note
     return row
 
@@ -271,7 +311,7 @@ if run:
         for i, f in enumerate(futs, 1):
             rows.append(f.result())
             prog.progress(i / len(futs))
-    st.session_state["df"] = pd.DataFrame(rows)
+    st.session_state["df"] = pd.DataFrame(finalize_links(rows))
 
 df = st.session_state.get("df")
 if df is not None:
@@ -291,6 +331,6 @@ if df is not None:
             for c in CHECKS:
                 st.markdown(f"**{c}** — {ICON[r[c]]}: {r[c + ' note']}")
 
-    st.download_button("Download CSV", df.to_csv(index=False), "blog_seo_audit.csv", "text/csv")
+    st.download_button("Download CSV", df.drop(columns=["_links"]).to_csv(index=False), "blog_seo_audit.csv", "text/csv")
 else:
     st.info("Enter your blog post sitemap URL in the sidebar, then click **Fetch sitemap & run audit**.")

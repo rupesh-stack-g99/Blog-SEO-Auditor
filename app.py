@@ -205,26 +205,27 @@ def check_author_page(author_url, page_url):
     return PASS, "Author page 200, indexable, self-canonical"
 
 
-def check_service_links(soup, page_url, patterns, min_links):
+def check_service_links(soup, page_url):
+    """Pass if the post body contains at least one internal link."""
     host = urlparse(page_url).netloc.replace("www.", "")
+    here = urlparse(page_url).path.rstrip("/")
     scope = main_scope(soup)
     for junk in scope.select("nav, header, footer, aside"):
         junk.decompose()
-    hits = []
+    links = {}
     for a in scope.find_all("a", href=True):
-        u = urlparse(urljoin(page_url, a["href"]))
-        if u.netloc.replace("www.", "") == host and any(p in u.path.lower() for p in patterns):
-            hits.append((a.get_text(" ", strip=True), u.path))
-    good = [h for h in hits if h[0].lower() not in GENERIC_ANCHORS and len(h[0]) > 2]
-    if len(good) >= min_links:
-        return PASS, f"{len(good)} service link(s): " + ", ".join(sorted({h[1] for h in good})[:3])
-    if hits:
-        return PARTIAL, f"{len(hits)} service link(s) but only {len(good)} with descriptive anchor text (need {min_links})"
-    return FAIL, "No in-body links to service pages"
+        href = a["href"].strip()
+        if href.startswith(("#", "mailto:", "tel:", "javascript:")):
+            continue
+        u = urlparse(urljoin(page_url, href))
+        if u.netloc.replace("www.", "") == host and u.path.rstrip("/") != here:
+            links[u.path] = a.get_text(" ", strip=True)
+    if links:
+        return PASS, f"{len(links)} internal link(s): " + ", ".join(list(links)[:3])
+    return FAIL, "No internal links found in post body"
 
 
-# ---------------------------------------------------------------- audit
-def audit(url, patterns, min_links):
+def audit(url):
     row = {"URL": url}
     r = fetch(url)
     if r is None or r.status_code != 200:
@@ -238,7 +239,7 @@ def audit(url, patterns, min_links):
     b, bn, byline_url = check_byline(soup)
     t, tn = check_toc(soup)
     ap, apn = check_author_page(schema_url or byline_url, r.url)
-    sv, svn = check_service_links(BeautifulSoup(r.text, "lxml"), r.url, patterns, min_links)
+    sv, svn = check_service_links(BeautifulSoup(r.text, "lxml"), r.url)
     for name, (st_, note) in zip(CHECKS, [(s, sn), (b, bn), (t, tn), (ap, apn), (sv, svn)]):
         row[name], row[name + " note"] = st_, note
     return row
@@ -248,9 +249,6 @@ def audit(url, patterns, min_links):
 st.set_page_config(page_title="Blog SEO Auditor", page_icon="🔎", layout="wide")
 st.title("🔎 Blog SEO Auditor")
 st.caption("Author schema · byline · table of contents · author page indexability · blog-to-service links")
-
-SERVICE_PATTERNS = ["/services/", "/service/", "/solutions/", "/pricing", "/contact"]
-MIN_SERVICE_LINKS = 1
 
 with st.sidebar:
     sm = st.text_input("Blog post sitemap URL", placeholder="https://example.com/post-sitemap.xml",
@@ -269,7 +267,7 @@ if run:
 if run:
     prog, rows = st.progress(0.0), []
     with ThreadPoolExecutor(max_workers=6) as ex:
-        futs = [ex.submit(audit, u, SERVICE_PATTERNS, MIN_SERVICE_LINKS) for u in urls]
+        futs = [ex.submit(audit, u) for u in urls]
         for i, f in enumerate(futs, 1):
             rows.append(f.result())
             prog.progress(i / len(futs))

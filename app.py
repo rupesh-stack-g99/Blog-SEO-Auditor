@@ -249,31 +249,27 @@ st.set_page_config(page_title="Blog SEO Auditor", page_icon="🔎", layout="wide
 st.title("🔎 Blog SEO Auditor")
 st.caption("Author schema · byline · table of contents · author page indexability · blog-to-service links")
 
+SERVICE_PATTERNS = ["/services/", "/service/", "/solutions/", "/pricing", "/contact"]
+MIN_SERVICE_LINKS = 1
+
 with st.sidebar:
     sm = st.text_input("Blog post sitemap URL", placeholder="https://example.com/post-sitemap.xml",
-                       help="Sitemap (or sitemap index) that lists your blog post URLs.")
-    blog_filter = st.text_input("Only URLs containing (optional)", value="",
-                                help="e.g. /blog/ to skip non-blog pages in a mixed sitemap.")
-    limit = st.slider("Max posts to audit", 5, 200, 30)
-    pat_raw = st.text_input("Service URL patterns", value="/services/, /service/, /solutions/, /pricing, /contact")
-    patterns = [p.strip().lower() for p in pat_raw.split(",") if p.strip()]
-    min_links = st.slider("Min service links per post", 1, 5, 1)
+                       help="Sitemap (or sitemap index) that lists all your blog post URLs.")
     run = st.button("Fetch sitemap & run audit", type="primary", disabled=not sm.strip())
 
 urls = []
 if run:
     with st.spinner("Reading sitemap..."):
-        found = sitemap_urls(sm.strip(), 2000)
-        urls = [u for u in found if blog_filter.strip() in u][:limit]
+        urls = list(dict.fromkeys(sitemap_urls(sm.strip(), 5000)))
     if not urls:
-        st.error("No URLs found. Check the sitemap URL (and the filter, if set).")
+        st.error("No URLs found. Check the sitemap URL.")
         st.stop()
     st.success(f"Auditing {len(urls)} posts from the sitemap")
 
 if run:
     prog, rows = st.progress(0.0), []
     with ThreadPoolExecutor(max_workers=6) as ex:
-        futs = [ex.submit(audit, u, patterns, min_links) for u in urls]
+        futs = [ex.submit(audit, u, SERVICE_PATTERNS, MIN_SERVICE_LINKS) for u in urls]
         for i, f in enumerate(futs, 1):
             rows.append(f.result())
             prog.progress(i / len(futs))

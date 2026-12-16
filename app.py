@@ -17,8 +17,8 @@ import requests
 import streamlit as st
 from bs4 import BeautifulSoup
 
-PASS, PARTIAL, FAIL = "Pass", "Partial", "Fail"
-ICON = {PASS: "🟢 Pass", PARTIAL: "🟡 Partial", FAIL: "🔴 Fail"}
+PASS, PARTIAL, FAIL, BLANK = "Pass", "Partial", "Fail", "Blank"
+ICON = {PASS: "🟢 Pass", PARTIAL: "🟡 Partial", FAIL: "🔴 Fail", BLANK: "⚪ Blank"}
 UA = "Mozilla/5.0 (compatible; BlogSEOAuditor/1.0)"
 HEADERS = {"User-Agent": UA}
 ARTICLE_TYPES = {"Article", "BlogPosting", "NewsArticle", "TechArticle"}
@@ -154,15 +154,23 @@ def check_schema(nodes):
     return PASS, f"{kind} '{name}' with sameAs ({len(same)} profiles)", url
 
 
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
 def check_legalname(nodes):
     idx = id_index(nodes)
     orgs = [resolve(n, idx) for n in nodes if is_org(n)]
     if not orgs:
-        return FAIL, "No Organization schema found"
+        return BLANK, "Blank (no Organization schema found)"
     for o in orgs:
-        if o.get("legalName"):
-            return PASS, f"legalName '{o['legalName']}' on '{o.get('name', 'Organization')}'"
-    return FAIL, f"Organization '{orgs[0].get('name', '')}' has no legalName"
+        for v in as_list(o.get("legalName")):
+            v = str(v).strip()
+            if not v:
+                continue
+            if EMAIL_RE.match(v):
+                return FAIL, f"Error: legalName is an email address ('{v}') on '{o.get('name', 'Organization')}'"
+            return PASS, f"legalName '{v}' on '{o.get('name', 'Organization')}'"
+    return BLANK, "Blank"
 
 
 def check_byline(soup, schema_name=None):

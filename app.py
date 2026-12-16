@@ -4,16 +4,13 @@ Checks each blog post for:
   1. Author schema (JSON-LD)
   2. Author byline (visible)
   3. Table of contents
-  4. Author page indexability
-  5. Blog-to-service links
+  4. Blog-to-service links
 Each check returns Pass / Partial / Fail with a reason.
 """
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
 from urllib.parse import urljoin, urlparse
-from urllib.robotparser import RobotFileParser
 
 import pandas as pd
 import requests
@@ -26,8 +23,7 @@ UA = "Mozilla/5.0 (compatible; BlogSEOAuditor/1.0)"
 HEADERS = {"User-Agent": UA}
 ARTICLE_TYPES = {"Article", "BlogPosting", "NewsArticle", "TechArticle"}
 GENERIC_ANCHORS = {"click here", "here", "read more", "learn more", "more", "link", "this", "visit"}
-CHECKS = ["Author schema", "Author byline", "Table of contents",
-          "Author page indexability", "Blog-to-service links"]
+CHECKS = ["Author schema", "Author byline", "Table of contents", "Blog-to-service links"]
 
 
 # ---------------------------------------------------------------- fetching
@@ -37,17 +33,6 @@ def fetch(url, timeout=15):
         return r
     except requests.RequestException:
         return None
-
-
-@lru_cache(maxsize=256)
-def robots_for(origin):
-    rp = RobotFileParser()
-    try:
-        r = requests.get(origin + "/robots.txt", headers=HEADERS, timeout=10)
-        rp.parse(r.text.splitlines() if r.status_code == 200 else [])
-    except requests.RequestException:
-        rp.parse([])
-    return rp
 
 
 def sitemap_urls(sitemap_url, limit=200, depth=0):
@@ -193,36 +178,6 @@ def check_toc(soup):
     return FAIL, f"No table of contents ({heads} H2/H3 headings on page)"
 
 
-def check_author_page(author_url, page_url):
-    if not author_url:
-        return FAIL, "No author page URL discovered (schema or byline)"
-    url = urljoin(page_url, author_url)
-    r = fetch(url)
-    if r is None:
-        return FAIL, f"Could not fetch {url}"
-    problems = []
-    if r.status_code != 200:
-        return FAIL, f"{url} returned HTTP {r.status_code}"
-    soup = BeautifulSoup(r.text, "lxml")
-    robots_meta = " ".join(m.get("content", "") for m in soup.find_all("meta", attrs={"name": re.compile("robots|googlebot", re.I)})).lower()
-    header = r.headers.get("X-Robots-Tag", "").lower()
-    if "noindex" in robots_meta or "noindex" in header:
-        return FAIL, "Author page is noindex"
-    p = urlparse(r.url)
-    if not robots_for(f"{p.scheme}://{p.netloc}").can_fetch("Googlebot", url):
-        return FAIL, "Author page blocked by robots.txt"
-    canon = soup.find("link", rel="canonical")
-    if canon and canon.get("href"):
-        c, u = urlparse(urljoin(url, canon["href"])), urlparse(r.url)
-        if (c.netloc, c.path.rstrip("/")) != (u.netloc, u.path.rstrip("/")):
-            problems.append(f"canonical points elsewhere ({canon['href']})")
-    if not canon:
-        problems.append("no canonical tag")
-    if problems:
-        return PARTIAL, "Indexable, but " + "; ".join(problems)
-    return PASS, "Author page 200, indexable, self-canonical"
-
-
 def internal_links(soup, page_url):
     """Internal links inside this post's content area, as {path: anchor text}."""
     host = urlparse(page_url).netloc.replace("www.", "")
@@ -278,9 +233,8 @@ def audit(url):
     sname = sname.get("name") if isinstance(sname, dict) else sname
     b, bn, byline_url = check_byline(soup, sname)
     t, tn = check_toc(soup)
-    ap, apn = check_author_page(schema_url or byline_url, r.url)
     row["_links"] = internal_links(BeautifulSoup(r.text, "lxml"), r.url)
-    for name, (st_, note) in zip(CHECKS[:4], [(s, sn), (b, bn), (t, tn), (ap, apn)]):
+    for name, (st_, note) in zip(CHECKS[:3], [(s, sn), (b, bn), (t, tn)]):
         row[name], row[name + " note"] = st_, note
     return row
 
@@ -288,7 +242,7 @@ def audit(url):
 # ---------------------------------------------------------------- UI
 st.set_page_config(page_title="Blog SEO Auditor", page_icon="🔎", layout="wide")
 st.title("🔎 Blog SEO Auditor")
-st.caption("Author schema · byline · table of contents · author page indexability · blog-to-service links")
+st.caption("Author schema · byline · table of contents · blog-to-service links")
 
 with st.sidebar:
     sm = st.text_input("Blog post sitemap URL", placeholder="https://example.com/post-sitemap.xml",

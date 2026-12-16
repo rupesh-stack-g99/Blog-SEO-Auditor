@@ -17,8 +17,8 @@ import requests
 import streamlit as st
 from bs4 import BeautifulSoup
 
-PASS, PARTIAL, FAIL, BLANK = "Pass", "Partial", "Fail", "Blank"
-ICON = {PASS: "🟢 Pass", PARTIAL: "🟡 Partial", FAIL: "🔴 Fail", BLANK: "⚪ Blank"}
+PASS, PARTIAL, FAIL, BLANK, ALERT = "Pass", "Partial", "Fail", "Blank", "Alert"
+ICON = {PASS: "🟢 Pass", PARTIAL: "🟡 Partial", FAIL: "🔴 Fail", BLANK: "⚪ Blank", ALERT: "🚨 Alert"}
 UA = "Mozilla/5.0 (compatible; BlogSEOAuditor/1.0)"
 HEADERS = {"User-Agent": UA}
 ARTICLE_TYPES = {"Article", "BlogPosting", "NewsArticle", "TechArticle"}
@@ -139,17 +139,17 @@ def check_schema(nodes):
     if isinstance(a, str):
         return PARTIAL, f"Author is a plain string ('{a}'), not a Person entity", None
     name, url = a.get("name"), a.get("url")
-    same = [x for x in as_list(a.get("sameAs")) if x]
     if is_org(a):
         return FAIL, f"Author is an Organization ('{name or ''}'), must be a Person", url
     if not name:
         return PARTIAL, "Author entity has no name", url
+    if "loginuser" in re.sub(r"\s+", "", str(name)).lower():
+        return ALERT, f"Author is the default login account '{name}', set a real author", url
     if not has_type(a, {"Person"}):
         return PARTIAL, f"Author '{name}' lacks @type Person", url
-    missing = [k for k, v in (("url", url), ("sameAs", same)) if not v]
-    if missing:
-        return PARTIAL, f"Person '{name}' present; missing {', '.join(missing)}", url
-    return PASS, f"Person '{name}' with url and sameAs ({len(same)} profiles)", url
+    if not url:
+        return PARTIAL, f"Person '{name}' present; missing url", url
+    return PASS, f"Person '{name}' with url", url
 
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")

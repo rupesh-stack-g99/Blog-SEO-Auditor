@@ -23,7 +23,7 @@ UA = "Mozilla/5.0 (compatible; BlogSEOAuditor/1.0)"
 HEADERS = {"User-Agent": UA}
 ARTICLE_TYPES = {"Article", "BlogPosting", "NewsArticle", "TechArticle"}
 GENERIC_ANCHORS = {"click here", "here", "read more", "learn more", "more", "link", "this", "visit"}
-CHECKS = ["Author schema", "Author byline", "Table of contents", "Blog-to-service links"]
+CHECKS = ["Author schema", "Schema legalName", "Author byline", "Table of contents", "Blog-to-service links"]
 
 
 # ---------------------------------------------------------------- fetching
@@ -80,16 +80,36 @@ def has_type(node, types):
     return bool(set(as_list(node.get("@type"))) & types)
 
 
-def schema_authors(nodes):
-    by_id = {n["@id"]: n for n in nodes if "@id" in n}
-    authors = []
+ORG_SUFFIX = ("Organization", "Corporation", "Business", "Agency")
+ORG_TYPES = {"ProfessionalService", "MedicalClinic", "Physician", "Dentist", "Hospital"}
+
+
+def is_org(n):
+    return any(isinstance(t, str) and (t in ORG_TYPES or t.endswith(ORG_SUFFIX)) for t in as_list(n.get("@type")))
+
+
+def id_index(nodes):
+    """Merge every node that shares an @id, so split/duplicated entities are read as one."""
+    idx = {}
     for n in nodes:
-        if has_type(n, ARTICLE_TYPES):
-            for a in as_list(n.get("author")):
-                if isinstance(a, dict) and set(a) <= {"@id"} and a.get("@id") in by_id:
-                    a = by_id[a["@id"]]
-                authors.append(a)
-    return authors
+        i = n.get("@id")
+        if i:
+            cur = idx.setdefault(i, {})
+            for k, v in n.items():
+                if v and not cur.get(k):
+                    cur[k] = v
+    return idx
+
+
+def resolve(x, idx):
+    if isinstance(x, dict) and x.get("@id") in idx:
+        return {**idx[x["@id"]], **{k: v for k, v in x.items() if v}}
+    return x
+
+
+def schema_authors(nodes):
+    idx = id_index(nodes)
+    return [resolve(a, idx) for n in nodes if has_type(n, ARTICLE_TYPES) for a in as_list(n.get("author"))]
 
 
 CONTENT_SELECTORS = [
@@ -117,17 +137,32 @@ def check_schema(nodes):
         return FAIL, "Article schema has no author property", None
     a = authors[0]
     if isinstance(a, str):
-        return PARTIAL, f"Author is a plain string ('{a}'), not a Person entity", None
+        return PARTIAL, f"Author is a plain string ('{a}'), not a Person/Organization entity", None
     name, url = a.get("name"), a.get("url")
-    same = a.get("sameAs")
+    same = [x for x in as_list(a.get("sameAs")) if x]
     if not name:
         return PARTIAL, "Author entity has no name", url
-    if not has_type(a, {"Person"}):
-        return PARTIAL, f"Author '{name}' lacks @type Person", url
-    missing = [k for k, v in (("url", url), ("sameAs", same)) if not v]
+    if is_org(a):
+        kind, need = "Organization", (("sameAs", same),)
+    elif has_type(a, {"Person"}):
+        kind, need = "Person", (("url", url), ("sameAs", same))
+    else:
+        return PARTIAL, f"Author '{name}' has no @type Person or Organization", url
+    missing = [k for k, v in need if not v]
     if missing:
-        return PARTIAL, f"Person '{name}' present; missing {', '.join(missing)}", url
-    return PASS, f"Person '{name}' with url and sameAs", url
+        return PARTIAL, f"{kind} '{name}' present; missing {', '.join(missing)}", url
+    return PASS, f"{kind} '{name}' with sameAs ({len(same)} profiles)", url
+
+
+def check_legalname(nodes):
+    idx = id_index(nodes)
+    orgs = [resolve(n, idx) for n in nodes if is_org(n)]
+    if not orgs:
+        return FAIL, "No Organization schema found"
+    for o in orgs:
+        if o.get("legalName"):
+            return PASS, f"legalName '{o['legalName']}' on '{o.get('name', 'Organization')}'"
+    return FAIL, f"Organization '{orgs[0].get('name', '')}' has no legalName"
 
 
 def check_byline(soup, schema_name=None):
@@ -229,12 +264,13 @@ def audit(url):
     soup = BeautifulSoup(r.text, "lxml")
     nodes = jsonld_nodes(soup)
     s, sn, schema_url = check_schema(nodes)
+    lg, lgn = check_legalname(nodes)
     sname = (schema_authors(nodes) or [None])[0]
     sname = sname.get("name") if isinstance(sname, dict) else sname
     b, bn, byline_url = check_byline(soup, sname)
     t, tn = check_toc(soup)
     row["_links"] = internal_links(BeautifulSoup(r.text, "lxml"), r.url)
-    for name, (st_, note) in zip(CHECKS[:3], [(s, sn), (b, bn), (t, tn)]):
+    for name, (st_, note) in zip(CHECKS[:4], [(s, sn), (lg, lgn), (b, bn), (t, tn)]):
         row[name], row[name + " note"] = st_, note
     return row
 

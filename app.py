@@ -137,21 +137,19 @@ def check_schema(nodes):
         return FAIL, "Article schema has no author property", None
     a = authors[0]
     if isinstance(a, str):
-        return PARTIAL, f"Author is a plain string ('{a}'), not a Person/Organization entity", None
+        return PARTIAL, f"Author is a plain string ('{a}'), not a Person entity", None
     name, url = a.get("name"), a.get("url")
     same = [x for x in as_list(a.get("sameAs")) if x]
+    if is_org(a):
+        return FAIL, f"Author is an Organization ('{name or ''}'), must be a Person", url
     if not name:
         return PARTIAL, "Author entity has no name", url
-    if is_org(a):
-        kind, need = "Organization", (("sameAs", same),)
-    elif has_type(a, {"Person"}):
-        kind, need = "Person", (("url", url), ("sameAs", same))
-    else:
-        return PARTIAL, f"Author '{name}' has no @type Person or Organization", url
-    missing = [k for k, v in need if not v]
+    if not has_type(a, {"Person"}):
+        return PARTIAL, f"Author '{name}' lacks @type Person", url
+    missing = [k for k, v in (("url", url), ("sameAs", same)) if not v]
     if missing:
-        return PARTIAL, f"{kind} '{name}' present; missing {', '.join(missing)}", url
-    return PASS, f"{kind} '{name}' with sameAs ({len(same)} profiles)", url
+        return PARTIAL, f"Person '{name}' present; missing {', '.join(missing)}", url
+    return PASS, f"Person '{name}' with url and sameAs ({len(same)} profiles)", url
 
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
